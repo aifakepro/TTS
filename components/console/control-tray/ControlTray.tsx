@@ -1,74 +1,70 @@
-/**
- * @license
- * SPDX-License-Identifier: Apache-2.0
-*/
-/**
- * Copyright 2024 Google LLC
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- *     http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
- */
-
+import { memo, useEffect, useRef, useState } from 'react';
 import cn from 'classnames';
-
-import { memo, ReactNode, useEffect, useRef, useState } from 'react';
 import { AudioRecorder } from '../../../lib/audio-recorder';
-
-import { useLiveAPIContext } from '../../../contexts/LiveAPIContext';
-import { useUI } from '@/lib/state';
+import { PipecatClient, Transport } from 'pipecat-ai';
+import lipsync from '../../../lib/lipsync'; // твой существующий lipsync модуль
 
 export type ControlTrayProps = {
-  children?: ReactNode;
+  agentId: string;
+  serverUrl: string;
 };
 
-function ControlTray({ children }: ControlTrayProps) {
+function ControlTrayPipecat({ agentId, serverUrl }: ControlTrayProps) {
   const [audioRecorder] = useState(() => new AudioRecorder());
   const [muted, setMuted] = useState(false);
-  const connectButtonRef = useRef<HTMLButtonElement>(null);
+  const [connected, setConnected] = useState(false);
+  const clientRef = useRef<PipecatClient | null>(null);
+  const audioPlayerRef = useRef<HTMLAudioElement>(null);
 
-  const { showAgentEdit, showUserConfig } = useUI();
-  const { client, connected, connect, disconnect } = useLiveAPIContext();
-
-  // Stop the current agent if the user is editing the agent or user config
+  // Инициализация Pipecat
   useEffect(() => {
-    if (showAgentEdit || showUserConfig) {
-      if (connected) disconnect();
-    }
-  }, [showUserConfig, showAgentEdit, connected, disconnect]);
+    const transport = new Transport.WebRTCTransport({ serverUrl });
+    const client = new PipecatClient({ transport, agentId });
 
-  //useEffect(() => {
-    //if (!connected && connectButtonRef.current) {
-      //connectButtonRef.current.focus();
-   // }
- // }, [connected]);
+    client.on('connected', () => setConnected(true));
+    client.on('disconnected', () => setConnected(false));
 
+    // Получаем TTS поток и обновляем lipsync
+    client.on('audio', (audioBlob: Blob) => {
+      const audioUrl = URL.createObjectURL(audioBlob);
+      if (audioPlayerRef.current) {
+        audioPlayerRef.current.src = audioUrl;
+        audioPlayerRef.current.play().catch(console.error);
+      }
+
+      // обновляем lipsync
+      lipsync.update(audioBlob);
+    });
+
+    clientRef.current = client;
+  }, [agentId, serverUrl]);
+
+  // Обработка микрофона
   useEffect(() => {
+    const client = clientRef.current;
+    if (!client) return;
+
     const onData = (base64: string) => {
-      client.sendRealtimeInput([
-        {
-          mimeType: 'audio/pcm;rate=16000',
-          data: base64,
-        },
-      ]);
+      client.sendAudioChunk(base64, { format: 'pcm16', sampleRate: 16000 });
     };
+
     if (connected && !muted && audioRecorder) {
       audioRecorder.on('data', onData).start();
     } else {
       audioRecorder.stop();
     }
+
     return () => {
       audioRecorder.off('data', onData);
     };
-  }, [connected, client, muted, audioRecorder]);
+  }, [connected, muted, audioRecorder]);
+
+  // Кнопка подключения/отключения
+  const toggleConnection = () => {
+    const client = clientRef.current;
+    if (!client) return;
+    connected ? client.disconnect() : client.connect();
+  };
 
   return (
     <section className="control-tray">
@@ -83,15 +79,13 @@ function ControlTray({ children }: ControlTrayProps) {
             <span className="material-symbols-outlined filled">mic_off</span>
           )}
         </button>
-        {children}
       </nav>
 
       <div className={cn('connection-container', { connected })}>
         <div className="connection-button-container">
           <button
-            ref={connectButtonRef}
             className={cn('action-button connect-toggle', { connected })}
-            onClick={connected ? disconnect : connect}
+            onClick={toggleConnection}
           >
             <span className="material-symbols-outlined filled">
               {connected ? 'pause' : 'play_arrow'}
@@ -100,8 +94,10 @@ function ControlTray({ children }: ControlTrayProps) {
         </div>
         <span className="text-indicator">Streaming</span>
       </div>
+
+      <audio ref={audioPlayerRef} hidden />
     </section>
   );
 }
 
-export default memo(ControlTray);
+export default memo(ControlTrayPipecat);
